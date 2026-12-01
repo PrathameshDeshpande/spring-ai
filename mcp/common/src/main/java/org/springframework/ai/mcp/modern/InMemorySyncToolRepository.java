@@ -19,8 +19,11 @@ package org.springframework.ai.mcp.modern;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Function;
 
+import io.modelcontextprotocol.modern.McpSchema.CacheScope;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
 import io.modelcontextprotocol.modern.server.feature.McpChangeBroadcaster;
@@ -50,10 +53,13 @@ public final class InMemorySyncToolRepository implements McpSyncToolRepository {
 
 	private final @Nullable Integer pageSize;
 
+	private final @Nullable Function<McpRequestContext, List<McpSyncTool>> toolResolver;
+
 	private InMemorySyncToolRepository(Builder builder) {
 		Assert.isTrue(builder.pageSize == null || builder.pageSize > 0, "pageSize must be positive");
 		this.changeBroadcaster = builder.changeBroadcaster;
 		this.pageSize = builder.pageSize;
+		this.toolResolver = builder.toolResolver;
 		builder.tools.forEach(this::put);
 	}
 
@@ -85,14 +91,27 @@ public final class InMemorySyncToolRepository implements McpSyncToolRepository {
 
 	@Override
 	public ToolsPage list(McpRequestContext ctx, @Nullable String cursor) {
-		Pagination.Page<Tool> page = Pagination.page(this.tools.values(), tool -> tool.definition().name(),
+		Pagination.Page<Tool> page = Pagination.page(requestTools(ctx).values(), tool -> tool.definition().name(),
 				McpSyncTool::definition, cursor, this.pageSize);
-		return new ToolsPage(page.items(), page.nextCursor(), null, null);
+		return new ToolsPage(page.items(), page.nextCursor(), this.toolResolver != null ? 0L : null,
+				this.toolResolver != null ? CacheScope.PRIVATE : null);
 	}
 
 	@Override
 	public @Nullable McpSyncTool find(McpRequestContext ctx, String name) {
-		return this.tools.get(name);
+		McpSyncTool local = this.tools.get(name);
+		return local != null ? local : requestTools(ctx).get(name);
+	}
+
+	private Map<String, McpSyncTool> requestTools(McpRequestContext ctx) {
+		if (this.toolResolver == null) {
+			return this.tools;
+		}
+		Map<String, McpSyncTool> resolved = new TreeMap<>(this.tools);
+		for (McpSyncTool tool : this.toolResolver.apply(ctx)) {
+			resolved.putIfAbsent(tool.definition().name(), tool);
+		}
+		return resolved;
 	}
 
 	private void put(McpSyncTool tool) {
@@ -119,6 +138,8 @@ public final class InMemorySyncToolRepository implements McpSyncToolRepository {
 		private @Nullable McpChangeBroadcaster changeBroadcaster;
 
 		private @Nullable Integer pageSize;
+
+		private @Nullable Function<McpRequestContext, List<McpSyncTool>> toolResolver;
 
 		private Builder() {
 		}
@@ -150,6 +171,21 @@ public final class InMemorySyncToolRepository implements McpSyncToolRepository {
 		 */
 		public Builder pageSize(@Nullable Integer pageSize) {
 			this.pageSize = pageSize;
+			return this;
+		}
+
+		/**
+		 * Resolves additional tools for each listing and lookup, in the current request.
+		 * The tools are never kept between requests. Registered tools take precedence
+		 * when a resolved tool has the same name. Listings are private and have a zero
+		 * TTL, regardless of server defaults.
+		 * @param toolResolver the request-specific tool resolver; may block
+		 * @return this builder
+		 * @since 2.1.1
+		 */
+		public Builder toolResolver(Function<McpRequestContext, List<McpSyncTool>> toolResolver) {
+			Assert.notNull(toolResolver, "toolResolver must not be null");
+			this.toolResolver = toolResolver;
 			return this;
 		}
 

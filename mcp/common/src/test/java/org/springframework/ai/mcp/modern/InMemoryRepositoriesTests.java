@@ -19,6 +19,7 @@ package org.springframework.ai.mcp.modern;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.modern.JsonRpc.JSONRPCRequest;
@@ -103,6 +104,47 @@ class InMemoryRepositoriesTests {
 				(ctx, request) -> McpSyncResponse.result(CallToolResult.builder()
 					.addContent(TextContent.builder("echo:" + request.arguments().get("text")).build())
 					.build()));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void requestToolsAreResolvedAgainAndMergedWithLocalToolsBeforePaging() {
+		AtomicInteger resolutions = new AtomicInteger();
+		InMemorySyncToolRepository repository = InMemorySyncToolRepository.builder()
+			.tool(McpSyncTool.of(Tool.builder("middle", EMPTY_SCHEMA).build(),
+					(ctx, request) -> McpSyncResponse.result(CallToolResult.builder().build())))
+			.pageSize(1)
+			.toolResolver(ctx -> {
+				assertThat(ctx).isNotNull();
+				resolutions.incrementAndGet();
+				return List.of(echoTool(), echoTool());
+			})
+			.build();
+		McpServer server = server(ToolsFeature.ofSync(repository));
+
+		assertThat(resolutions).hasValue(0);
+		Map<String, Object> first = call(server, McpSchema.METHOD_TOOLS_LIST, params());
+		assertThat((List<Map<String, Object>>) first.get("tools")).extracting(tool -> tool.get("name"))
+			.containsExactly("echo");
+		Map<String, Object> second = call(server, McpSchema.METHOD_TOOLS_LIST,
+				params("cursor", first.get("nextCursor")));
+		assertThat((List<Map<String, Object>>) second.get("tools")).extracting(tool -> tool.get("name"))
+			.containsExactly("middle");
+		assertThat(first).containsEntry("ttlMs", 0L).containsEntry("cacheScope", "private");
+		assertThat(resolutions).hasValue(2);
+
+		call(server, McpSchema.METHOD_TOOLS_CALL, params("name", "echo", "arguments", Map.of("text", "hi")));
+		assertThat(resolutions).hasValue(3);
+		// A local tool stays callable without resolving downstream tools.
+		call(server, McpSchema.METHOD_TOOLS_CALL, params("name", "middle"));
+		assertThat(resolutions).hasValue(3);
+
+		repository.add(echoTool());
+		call(server, McpSchema.METHOD_TOOLS_CALL, params("name", "echo", "arguments", Map.of("text", "hi")));
+		assertThat(resolutions).hasValue(3);
+		repository.remove("echo");
+		call(server, McpSchema.METHOD_TOOLS_CALL, params("name", "echo", "arguments", Map.of("text", "hi")));
+		assertThat(resolutions).hasValue(4);
 	}
 
 	@Test

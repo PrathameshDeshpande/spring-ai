@@ -17,6 +17,7 @@
 package org.springframework.ai.mcp.server.common.autoconfigure;
 
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import io.modelcontextprotocol.modern.server.feature.McpAsyncTool;
@@ -56,7 +57,9 @@ public class ModernToolCallbackConverterAutoConfiguration {
 	public List<McpSyncTool> modernSyncTools(ObjectProvider<List<ToolCallback>> toolCalls,
 			List<ToolCallback> toolCallbackList, ObjectProvider<List<ToolCallbackProvider>> tcbProviderList,
 			ObjectProvider<ToolCallbackProvider> tcbProviders, McpServerProperties serverProperties) {
-		return toolCallbacks(toolCalls, toolCallbackList, tcbProviderList, tcbProviders, serverProperties).stream()
+		return (serverProperties.isExposeMcpClientTools() ? List.<ToolCallback>of()
+				: toolCallbacks(toolCalls, toolCallbackList, tcbProviderList, tcbProviders, serverProperties))
+			.stream()
 			.map(tool -> McpModernToolUtils.toSyncTool(tool, mimeType(serverProperties, tool)))
 			.toList();
 	}
@@ -71,9 +74,22 @@ public class ModernToolCallbackConverterAutoConfiguration {
 	public List<McpAsyncTool> modernAsyncToolCallbacks(ObjectProvider<List<ToolCallback>> toolCalls,
 			List<ToolCallback> toolCallbackList, ObjectProvider<List<ToolCallbackProvider>> tcbProviderList,
 			ObjectProvider<ToolCallbackProvider> tcbProviders, McpServerProperties serverProperties) {
-		return toolCallbacks(toolCalls, toolCallbackList, tcbProviderList, tcbProviders, serverProperties).stream()
+		return (serverProperties.isExposeMcpClientTools() ? List.<ToolCallback>of()
+				: toolCallbacks(toolCalls, toolCallbackList, tcbProviderList, tcbProviders, serverProperties))
+			.stream()
 			.map(tool -> McpModernToolUtils.toAsyncTool(tool, mimeType(serverProperties, tool)))
 			.toList();
+	}
+
+	@Bean
+	@ConditionalOnProperty(prefix = McpServerProperties.CONFIG_PREFIX, name = "expose-mcp-client-tools",
+			havingValue = "true")
+	ModernToolCallbackResolver modernToolCallbackResolver(ObjectProvider<List<ToolCallback>> toolCalls,
+			List<ToolCallback> toolCallbackList, ObjectProvider<List<ToolCallbackProvider>> tcbProviderList,
+			ObjectProvider<ToolCallbackProvider> tcbProviders, McpServerProperties serverProperties) {
+		return new ModernToolCallbackResolver(
+				() -> toolCallbacks(toolCalls, toolCallbackList, tcbProviderList, tcbProviders, serverProperties),
+				serverProperties);
 	}
 
 	// De-duplicated by name, keeping the first occurrence of each name.
@@ -94,6 +110,35 @@ public class ModernToolCallbackConverterAutoConfiguration {
 		String toolName = tool.getToolDefinition().name();
 		String mimeType = serverProperties.getToolResponseMimeType().get(toolName);
 		return mimeType != null ? MimeType.valueOf(mimeType) : null;
+	}
+
+	// Resolve providers inside each repository operation, before the resulting callback
+	// is invoked. In particular, never retain a caller-bound modern client at startup.
+	static final class ModernToolCallbackResolver {
+
+		private final Supplier<List<ToolCallback>> callbacks;
+
+		private final McpServerProperties properties;
+
+		ModernToolCallbackResolver(Supplier<List<ToolCallback>> callbacks, McpServerProperties properties) {
+			this.callbacks = callbacks;
+			this.properties = properties;
+		}
+
+		List<McpSyncTool> syncTools() {
+			return this.callbacks.get()
+				.stream()
+				.map(tool -> McpModernToolUtils.toSyncTool(tool, mimeType(this.properties, tool)))
+				.toList();
+		}
+
+		List<McpAsyncTool> asyncTools() {
+			return this.callbacks.get()
+				.stream()
+				.map(tool -> McpModernToolUtils.toAsyncTool(tool, mimeType(this.properties, tool)))
+				.toList();
+		}
+
 	}
 
 }

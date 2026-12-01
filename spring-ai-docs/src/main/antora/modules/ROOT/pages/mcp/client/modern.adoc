@@ -134,16 +134,32 @@ A `transportContextProvider` of a shared client must therefore read the caller o
 ====
 
 [[mcp-modern-re-exposed-tools]]
+=== Re-exposing Tools from a Modern Server
+
+A modern MCP server (`spring.ai.mcp.server.protocol=MODERN`) can re-expose downstream tools with `spring.ai.mcp.server.expose-mcp-client-tools=true`.
+Its default tool repository resolves `ToolCallbackProvider` beans for each `tools/list` and `tools/call` request, rather than resolving them at startup.
+The callbacks returned for a request are used only for that request, so the downstream tool listing and invocation use the client of that caller.
+Register the provider, not callbacks obtained once from `getToolCallbacks()`.
+Callbacks registered directly have already captured their client and cannot be rebound to a caller.
+
+The application still needs to configure how the downstream client obtains the authenticated caller, as described above.
+For caller-dependent tools, use `PER_REQUEST` or a caller-keyed `CUSTOM` client scope.
+The server does not automatically forward incoming transport headers or credentials to downstream servers.
+With an asynchronous server, provider resolution may block and runs on the calling thread for WebMVC, or on a bounded elastic scheduler for non-blocking transports.
+Carry any thread-bound caller state to that scheduler when using a non-blocking transport.
+
+Re-exposed tool listings have `ttlMs=0` and `cacheScope=private`, overriding the server's list cache defaults.
+They are resolved again for every call, so a tool that is unavailable to the current caller cannot be invoked using another caller's listing.
+Locally registered MCP tools take precedence over resolved callbacks with the same name.
+An application supplying its own tool repository is responsible for resolving providers within the request.
+
 [WARNING]
 ====
-Do not re-expose the tools of a modern connection from an MCP server of the same application with `spring.ai.mcp.server.expose-mcp-client-tools=true`.
-The server takes the tool callbacks once, when it starts, outside of any request.
-The tools are therefore listed for no caller, and the callbacks stay bound to the client of that one resolution.
-
-Every caller of the server then sees the tools that the downstream server shows to no caller, and the tools are called on behalf of no caller.
-A client customizer that supplies a credential of the application when there is no caller, such as that of a service account, lends that credential to every caller of the server.
-
-To call the tools of a modern server for the callers of your own server, resolve them in your own tool method, for the caller of each request, as described above.
+Legacy and stateless MCP servers still take the callbacks once, at startup, outside of any request.
+Do not re-expose modern connections through those servers for multiple callers.
+Every caller would see the tools of the startup client and invoke tools through that same client.
+A customizer that supplies a service account credential when there is no caller would lend it to every caller.
+Resolve the tools inside your own tool method for each caller instead.
 ====
 
 === Streaming Responses

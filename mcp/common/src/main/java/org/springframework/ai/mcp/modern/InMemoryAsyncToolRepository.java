@@ -19,8 +19,12 @@ package org.springframework.ai.mcp.modern;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
+import io.modelcontextprotocol.modern.McpSchema.CacheScope;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
 import io.modelcontextprotocol.modern.server.feature.McpAsyncTool;
@@ -51,10 +55,13 @@ public final class InMemoryAsyncToolRepository implements McpAsyncToolRepository
 
 	private final @Nullable Integer pageSize;
 
+	private final @Nullable Function<McpRequestContext, List<McpAsyncTool>> toolResolver;
+
 	private InMemoryAsyncToolRepository(Builder builder) {
 		Assert.isTrue(builder.pageSize == null || builder.pageSize > 0, "pageSize must be positive");
 		this.changeBroadcaster = builder.changeBroadcaster;
 		this.pageSize = builder.pageSize;
+		this.toolResolver = builder.toolResolver;
 		builder.tools.forEach(this::put);
 	}
 
@@ -86,16 +93,36 @@ public final class InMemoryAsyncToolRepository implements McpAsyncToolRepository
 
 	@Override
 	public Mono<ToolsPage> list(McpRequestContext ctx, @Nullable String cursor) {
-		return Mono.fromSupplier(() -> {
-			Pagination.Page<Tool> page = Pagination.page(this.tools.values(), tool -> tool.definition().name(),
+		Supplier<ToolsPage> listing = () -> {
+			Pagination.Page<Tool> page = Pagination.page(requestTools(ctx).values(), tool -> tool.definition().name(),
 					McpAsyncTool::definition, cursor, this.pageSize);
-			return new ToolsPage(page.items(), page.nextCursor(), null, null);
-		});
+			return new ToolsPage(page.items(), page.nextCursor(), this.toolResolver != null ? 0L : null,
+					this.toolResolver != null ? CacheScope.PRIVATE : null);
+		};
+		return this.toolResolver == null ? Mono.fromSupplier(listing)
+				: McpModernAsyncUtils.fromBlocking(ctx, listing::get);
 	}
 
 	@Override
 	public Mono<McpAsyncTool> find(McpRequestContext ctx, String name) {
-		return Mono.fromSupplier(() -> this.tools.get(name));
+		if (this.toolResolver == null) {
+			return Mono.fromSupplier(() -> this.tools.get(name));
+		}
+		return McpModernAsyncUtils.fromBlocking(ctx, () -> {
+			McpAsyncTool local = this.tools.get(name);
+			return local != null ? local : requestTools(ctx).get(name);
+		});
+	}
+
+	private Map<String, McpAsyncTool> requestTools(McpRequestContext ctx) {
+		if (this.toolResolver == null) {
+			return this.tools;
+		}
+		Map<String, McpAsyncTool> resolved = new TreeMap<>(this.tools);
+		for (McpAsyncTool tool : this.toolResolver.apply(ctx)) {
+			resolved.putIfAbsent(tool.definition().name(), tool);
+		}
+		return resolved;
 	}
 
 	private void put(McpAsyncTool tool) {
@@ -122,6 +149,8 @@ public final class InMemoryAsyncToolRepository implements McpAsyncToolRepository
 		private @Nullable McpChangeBroadcaster changeBroadcaster;
 
 		private @Nullable Integer pageSize;
+
+		private @Nullable Function<McpRequestContext, List<McpAsyncTool>> toolResolver;
 
 		private Builder() {
 		}
@@ -153,6 +182,21 @@ public final class InMemoryAsyncToolRepository implements McpAsyncToolRepository
 		 */
 		public Builder pageSize(@Nullable Integer pageSize) {
 			this.pageSize = pageSize;
+			return this;
+		}
+
+		/**
+		 * Resolves additional tools for each listing and lookup, in the current request.
+		 * The tools are never kept between requests. Registered tools take precedence
+		 * when a resolved tool has the same name. Listings are private and have a zero
+		 * TTL, regardless of server defaults.
+		 * @param toolResolver the request-specific tool resolver; may block
+		 * @return this builder
+		 * @since 2.1.1
+		 */
+		public Builder toolResolver(Function<McpRequestContext, List<McpAsyncTool>> toolResolver) {
+			Assert.notNull(toolResolver, "toolResolver must not be null");
+			this.toolResolver = toolResolver;
 			return this;
 		}
 

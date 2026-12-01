@@ -58,6 +58,7 @@ import org.springframework.ai.mcp.modern.InMemorySyncResourceRepository;
 import org.springframework.ai.mcp.modern.InMemorySyncToolRepository;
 import org.springframework.ai.mcp.modern.SyncResourceRegistration;
 import org.springframework.ai.mcp.modern.SyncResourceTemplateRegistration;
+import org.springframework.ai.mcp.server.common.autoconfigure.ModernToolCallbackConverterAutoConfiguration.ModernToolCallbackResolver;
 import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerModernProperties;
 import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerProperties;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -126,14 +127,16 @@ public class McpServerModernAutoConfiguration {
 	@ConditionalOnProperty(prefix = McpServerProperties.CONFIG_PREFIX, name = "capabilities.tool", havingValue = "true",
 			matchIfMissing = true)
 	public InMemorySyncToolRepository mcpModernToolRepository(ObjectProvider<List<McpSyncTool>> tools,
-			McpChangeFeed changeFeed, McpServerModernProperties modernProperties) {
+			McpChangeFeed changeFeed, McpServerModernProperties modernProperties,
+			ObjectProvider<ModernToolCallbackResolver> callbackResolver) {
 		List<McpSyncTool> all = tools.stream().flatMap(List::stream).toList();
 		logger.info("Registered modern tools: " + all.size());
-		return InMemorySyncToolRepository.builder()
+		InMemorySyncToolRepository.Builder builder = InMemorySyncToolRepository.builder()
 			.tools(all)
 			.changeBroadcaster(changeFeed)
-			.pageSize(modernProperties.getPageSize())
-			.build();
+			.pageSize(modernProperties.getPageSize());
+		callbackResolver.ifAvailable(resolver -> builder.toolResolver(ctx -> resolver.syncTools()));
+		return builder.build();
 	}
 
 	@Bean
@@ -188,14 +191,16 @@ public class McpServerModernAutoConfiguration {
 	@ConditionalOnProperty(prefix = McpServerProperties.CONFIG_PREFIX, name = "capabilities.tool", havingValue = "true",
 			matchIfMissing = true)
 	public InMemoryAsyncToolRepository mcpModernAsyncToolRepository(ObjectProvider<List<McpAsyncTool>> tools,
-			McpChangeFeed changeFeed, McpServerModernProperties modernProperties) {
+			McpChangeFeed changeFeed, McpServerModernProperties modernProperties,
+			ObjectProvider<ModernToolCallbackResolver> callbackResolver) {
 		List<McpAsyncTool> all = tools.stream().flatMap(List::stream).toList();
 		logger.info("Registered modern async tools: " + all.size());
-		return InMemoryAsyncToolRepository.builder()
+		InMemoryAsyncToolRepository.Builder builder = InMemoryAsyncToolRepository.builder()
 			.tools(all)
 			.changeBroadcaster(changeFeed)
-			.pageSize(modernProperties.getPageSize())
-			.build();
+			.pageSize(modernProperties.getPageSize());
+		callbackResolver.ifAvailable(resolver -> builder.toolResolver(ctx -> resolver.asyncTools()));
+		return builder.build();
 	}
 
 	@Bean
